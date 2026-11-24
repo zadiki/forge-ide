@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; worker-src 'self' blob: data:">
+<title>Forge</title>
+<link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header id="titlebar">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" style="color:var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="m8 9 3 3-3 3M13 15h3"/></svg>
+      <span>Forge</span>
+    </div>
+    <nav class="menus" aria-label="Menu">
+      <button type="button" data-menu="file">File</button>
+      <button type="button" data-menu="edit">Edit</button>
+      <button type="button" data-menu="view">View</button>
+      <button type="button" data-menu="terminal">Terminal</button>
+      <button type="button" data-menu="board">Board</button>
+      <button type="button" data-menu="claude">Claude</button>
+    </nav>
+    <button type="button" id="search" title="Quick open (Ctrl+P)">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <span class="grow" id="search-label">Search files and commands</span>
+      <kbd>Ctrl P</kbd>
+    </button>
+    <div class="segmented" role="group" aria-label="Editor layout">
+      <button type="button" data-layout="1" title="Single editor (Alt+1)">1 editor</button>
+      <button type="button" data-layout="2" title="Two editors side by side (Alt+2)">2 editors</button>
+      <button type="button" data-layout="4" title="2×2 editor grid (Alt+4)">2×2 grid</button>
+      <button type="button" id="focus-toggle" title="Terminal focus (Alt+T)">Terminal focus</button>
+    </div>
+    <button type="button" class="primary" id="new-term" title="New terminal (Ctrl+Shift+`)">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New terminal
+    </button>
+  </header>
+
+  <nav id="projects" role="tablist" aria-label="Open projects"></nav>
+
+  <div id="body">
+    <nav id="activity" aria-label="Activity">
+      <button type="button" id="act-explorer" class="on" aria-label="Toggle explorer (Ctrl+B)" title="Explorer (Ctrl+B)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/></svg>
+      </button>
+      <button type="button" id="act-search" aria-label="Quick open (Ctrl+P)" title="Quick open (Ctrl+P)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      </button>
+      <button type="button" id="act-commands" aria-label="Command palette (Ctrl+Shift+P)" title="Command palette (Ctrl+Shift+P)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
+      </button>
+      <button type="button" id="act-terminal" aria-label="Toggle terminal focus" title="Terminal focus (Alt+T)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
+      </button>
+      <button type="button" id="act-board" aria-label="Sprint board (Ctrl+Alt+B)" title="Sprint board (Ctrl+Alt+B)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16M5.5 8h1.5M11.5 8h1M11.5 11h1M17.5 8h1M17.5 11h1M17.5 14h1"/></svg>
+      </button>
+      <button type="button" id="act-claude" aria-label="Claude sessions" title="Claude sessions (Ctrl+Shift+J)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/></svg>
+      </button>
+      <span class="grow"></span>
+      <button type="button" id="act-theme" aria-label="Color theme" title="Color theme (Ctrl+K Ctrl+T)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.9 0-.5-.2-.9-.5-1.3-.3-.3-.5-.8-.5-1.3 0-1 .8-1.9 1.9-1.9H17a4 4 0 0 0 4-4C21 6.4 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>
+      </button>
+    </nav>
+
+    <aside id="sidebar" aria-label="Explorer">
+      <section>
+        <h2>OPEN EDITORS · <span id="group-count-side">2 GROUPS</span></h2>
+        <div id="open-editors"></div>
+      </section>
+      <section class="tree-section">
+        <div class="section-head">
+          <h2 id="folder-name">FOLDER</h2>
+          <button type="button" class="icon" id="new-file" aria-label="New file" title="New file (Ctrl+N)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M12 11v6M9 14h6"/></svg>
+          </button>
+          <button type="button" class="icon" id="refresh-tree" aria-label="Refresh explorer" title="Refresh">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+          </button>
+          <button type="button" class="icon" id="open-folder" aria-label="Open folder" title="Open folder (Ctrl+O)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>
+          </button>
+        </div>
+        <div id="tree" role="tree"></div>
+      </section>
+      <section>
+        <div class="section-head">
+          <h2>TERMINAL SESSIONS · <span id="term-count-side">0</span></h2>
+          <button type="button" class="icon" id="new-term-side" aria-label="New terminal" title="New terminal">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div id="term-sessions"></div>
+      </section>
+      <section>
+        <div class="section-head">
+          <h2>CLAUDE SESSIONS · <span id="claude-count-side">0</span> OPEN</h2>
+          <button type="button" class="icon" id="claude-all" aria-label="Show all Claude sessions" title="All sessions for this folder (Ctrl+Shift+J)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          </button>
+          <button type="button" class="icon" id="claude-new-side" aria-label="New Claude session" title="New Claude session (Ctrl+Shift+A)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div id="claude-sessions"></div>
+      </section>
+    </aside>
+    <div id="sidebar-resizer" class="vresizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
+
+    <main id="main">
+      <div id="editors"></div>
+      <div id="hsplit" role="separator" aria-orientation="horizontal" aria-label="Resize editor and terminal panel"><span></span></div>
+      <div id="panel-head">
+        <span class="panel-title">TERMINALS</span>
+        <span class="divider"></span>
+        <div id="term-chips"></div>
+        <div class="panel-actions">
+          <button type="button" class="icon" id="panel-new" aria-label="New terminal" title="New terminal (Ctrl+Shift+`)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button type="button" class="icon" id="panel-claude" aria-label="New Claude session" title="New Claude session (Ctrl+Shift+A)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/></svg>
+          </button>
+          <button type="button" class="icon" id="panel-split" aria-label="Split active terminal" title="Split terminal (Ctrl+Shift+5)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+          </button>
+          <button type="button" class="icon" id="panel-max" aria-label="Toggle terminal focus" title="Terminal focus (Alt+T)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+          </button>
+          <button type="button" class="icon" id="panel-killall" aria-label="Kill all terminals" title="Kill all terminals">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="terms"></div>
+    </main>
+  </div>
+
+  <footer id="status">
+    <span id="st-branch" class="hidden">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10a6 6 0 0 1-6 6H6"/></svg>
+      <span></span>
+    </span>
+    <span id="st-changes"></span>
+    <button type="button" id="st-ticket" class="st-btn hidden"></button>
+    <span id="st-groups"></span>
+    <span id="st-terms"></span>
+    <span class="grow"></span>
+    <span id="st-pos"></span>
+    <span id="st-indent"></span>
+    <span>UTF-8</span>
+    <span id="st-lang"></span>
+    <button type="button" id="st-theme" class="st-btn" title="Change color theme"></button>
+  </footer>
+</div>
+
+<div id="menu" class="hidden" role="menu"></div>
+<div id="quick" class="hidden" role="dialog" aria-label="Quick open">
+  <div class="quick-box">
+    <input id="quick-input" type="text" aria-label="Search files, or type > for commands" placeholder="Search files by name  ·  type > for commands" spellcheck="false" autocomplete="off">
+    <div id="quick-list" role="listbox"></div>
+  </div>
+</div>
+<div id="toast" class="hidden" role="status"></div>
+
+<script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+<script src="../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
+<script src="../node_modules/@xterm/addon-serialize/lib/addon-serialize.js"></script>
+<script src="themes.js"></script>
+<script src="../node_modules/monaco-editor/min/vs/loader.js"></script>
+<script src="app.js"></script>
+<script src="board.js"></script>
+</body>
+</html>
