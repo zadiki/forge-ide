@@ -247,7 +247,7 @@ async function getDoc(path) {
   if (S.docs.has(path)) return S.docs.get(path);
   const model = monaco.editor.createModel(r.text, undefined, monaco.Uri.file(path));
   const doc = { path, model, saved: model.getAlternativeVersionId(), untitled: false };
-  model.onDidChangeContent(() => { refreshDirty(); });
+  model.onDidChangeContent(() => { refreshDirty(); refreshReaders(path); });
   S.docs.set(path, doc);
   return doc;
 }
@@ -270,12 +270,157 @@ function refreshDirty() {
   dirtyRaf = requestAnimationFrame(() => { S.groups.forEach(renderTabs); renderOpenEditors(); });
 }
 
+/* ---------------- Markdown reading view ----------------
+   .md files open formatted, like a document, so anyone can read them.
+   The "Edit" button (Ctrl+Shift+V) switches a group to the raw text. */
+const MD_EXT = new Set(['md', 'markdown', 'mdown', 'mkd', 'mkdn']);
+const isMarkdown = (p) => !!p && !isBoard(p) && !p.startsWith('untitled:') && MD_EXT.has(F.path.extname(p).slice(1).toLowerCase());
+const mdReading = (g, p) => isMarkdown(p) && !g.mdEdit.has(p);
+if (window.marked) marked.use({ gfm: true });
+if (window.DOMPurify) {
+  // Local images load through the main process; keep their path aside so the page doesn't try to fetch it itself
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName !== 'IMG') return;
+    const src = node.getAttribute('src') || '';
+    if (src && !/^(https:|data:image\/)/i.test(src)) { node.setAttribute('data-local-src', src); node.removeAttribute('src'); }
+  });
+}
+const MD_ICON = {
+  edit: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>',
+  read: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h6a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h7z"/></svg>'
+};
+const ALERTS = { NOTE: 'Note', TIP: 'Tip', IMPORTANT: 'Important', WARNING: 'Warning', CAUTION: 'Caution' };
+
+function splitFrontMatter(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(text);
+  if (!m) return { meta: [], body: text };
+  const meta = [];
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^([\w][\w .-]*):\s*(.+)$/.exec(line);
+    if (kv) meta.push([kv[1], kv[2].replace(/^(["'])(.*)\1$/, '$2')]);
+  }
+  return { meta, body: text.slice(m[0].length) };
+}
+const slugify = (t) => t.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+function monacoLang(name) {
+  name = name.toLowerCase();
+  const l = monaco.languages.getLanguages().find(x => x.id === name || (x.aliases || []).some(a => a.toLowerCase() === name) || (x.extensions || []).includes('.' + name));
+  return l ? l.id : ({ sh: 'shell', bash: 'shell', zsh: 'shell', console: 'shell', yml: 'yaml', py: 'python', js: 'javascript', ts: 'typescript' })[name] || null;
+}
+// Resolve a link or image path written in a Markdown file
+function mdTarget(docPath, href) {
+  let p = href.split(/[?#]/)[0];
+  try { p = decodeURIComponent(p); } catch {}
+  if (/^file:\/\//i.test(p)) p = p.replace(/^file:\/\//i, '');
+  if (!p) return docPath;
+  if (p.startsWith('/') && S.folder && !p.startsWith(S.folder)) return F.path.join(S.folder, p);
+  return F.path.isAbsolute(p) ? p : F.path.resolve(F.path.dirname(docPath), p);
+}
+function scrollToAnchor(g, id) {
+  try { id = decodeURIComponent(id); } catch {}
+  const el = id && (g.reader.querySelector(`[id="${CSS.escape(id)}"]`) || g.reader.querySelector(`[id="${CSS.escape(slugify(id))}"]`));
+  if (el) el.scrollIntoView({ block: 'start' });
+}
+
+function renderMarkdown(g, doc) {
+  const art = g.reader.article;
+  if (!window.marked || !window.DOMPurify) { art.replaceChildren(h('pre', null, doc.model.getValue())); return; }
+  const { meta, body } = splitFrontMatter(doc.model.getValue());
+  art.innerHTML = DOMPurify.sanitize(marked.parse(body), { FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select'] });
+  if (meta.length) art.prepend(h('dl', { class: 'md-meta' }, ...meta.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])));
+  // Anchors for headings, as GitHub makes them, so in-page links work
+  const seen = new Map();
+  art.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(el => {
+    const s = slugify(el.textContent) || 'section';
+    const n = seen.get(s) || 0; seen.set(s, n + 1);
+    if (!el.id) el.id = n ? `${s}-${n}` : s;
+  });
+  // GitHub-style callouts: > [!NOTE], > [!WARNING] ...
+  art.querySelectorAll('blockquote').forEach(bq => {
+    const first = bq.firstElementChild;
+    const m = first && first.tagName === 'P' && /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i.exec(first.innerHTML);
+    if (!m) return;
+    const kind = m[1].toUpperCase();
+    first.innerHTML = first.innerHTML.slice(m[0].length).replace(/^<br>\s*/, '');
+    if (!first.innerHTML.trim()) first.remove();
+    bq.classList.add('md-alert', 'md-alert-' + kind.toLowerCase());
+    bq.prepend(h('p', { class: 'md-alert-title' }, ALERTS[kind]));
+  });
+  // Wide tables scroll sideways instead of squashing
+  art.querySelectorAll('table').forEach(t => { const w = h('div', { class: 'md-table' }); t.replaceWith(w); w.append(t); });
+  art.querySelectorAll('a[href]').forEach(a => { a.title = a.getAttribute('href'); });
+  // Local images
+  art.querySelectorAll('img[data-local-src]').forEach(img => {
+    const src = img.getAttribute('data-local-src');
+    if (/^[a-z][\w+.-]*:/i.test(src) && !/^file:/i.test(src)) { img.replaceWith(h('span', { class: 'md-img-missing' }, `Image not shown: ${img.alt || src}`)); return; }
+    F.readImage(mdTarget(doc.path, src)).then(url => { img.src = url; })
+      .catch(() => img.replaceWith(h('span', { class: 'md-img-missing' }, `Image not found: ${img.alt || src}`)));
+  });
+  // Code blocks get the editor's colours
+  art.querySelectorAll('pre > code[class*="language-"]').forEach(code => {
+    const m = /language-([\w+#.-]+)/.exec(code.className);
+    const lang = m && monacoLang(m[1]);
+    if (!lang) return;
+    monaco.editor.colorize(code.textContent, lang, { tabSize: 4 }).then(html => { code.innerHTML = html; code.classList.add('colorized'); }).catch(() => {});
+  });
+}
+
+function readerClick(g, e) {
+  const a = e.target.closest('a[href]');
+  if (!a) return;
+  e.preventDefault();
+  const href = a.getAttribute('href');
+  const doc = S.docs.get(g.active);
+  if (href.startsWith('#')) { scrollToAnchor(g, href.slice(1)); return; }
+  if (/^(https?:|mailto:)/i.test(href)) { window.open(href); return; }
+  if (/^[a-z][\w+.-]*:/i.test(href) && !/^file:/i.test(href)) { toast(`Can't open this kind of link: ${href}`); return; }
+  if (!doc) return;
+  const target = mdTarget(doc.path, href);
+  const hash = href.includes('#') ? href.slice(href.indexOf('#') + 1) : '';
+  openFile(target, groupIndex(g)).then(() => { if (hash && g.active === target && mdReading(g, target)) scrollToAnchor(g, hash); });
+}
+
+let readerTimer;
+const readerDirty = new Set();
+function refreshReaders(path) {
+  if (!isMarkdown(path)) return;
+  readerDirty.add(path);
+  clearTimeout(readerTimer);
+  readerTimer = setTimeout(() => {
+    for (const g of S.groups) {
+      if (!readerDirty.has(g.active) || !mdReading(g, g.active)) continue;
+      const top = g.reader.scrollTop;
+      renderMarkdown(g, S.docs.get(g.active));
+      g.reader.scrollTop = top;
+    }
+    readerDirty.clear();
+  }, 250);
+}
+
+function updateMdButton(g) {
+  const show = isMarkdown(g.active);
+  g.mdBtn.classList.toggle('hidden', !show);
+  if (!show) return;
+  const reading = mdReading(g, g.active);
+  g.mdBtn.innerHTML = reading ? `${MD_ICON.edit}<span>Edit</span>` : `${MD_ICON.read}<span>Reading view</span>`;
+  g.mdBtn.title = reading ? 'Edit the raw text of this document (Ctrl+Shift+V)' : 'Show this document formatted for reading (Ctrl+Shift+V)';
+  g.mdBtn.setAttribute('aria-pressed', String(!reading));
+}
+
+function toggleMarkdown(g = activeGroup()) {
+  if (!g || !isMarkdown(g.active)) { toast('Reading view is for Markdown (.md) files.'); return; }
+  const p = g.active;
+  if (mdReading(g, p)) { g.mdScroll.set(p, g.reader.scrollTop); g.mdEdit.add(p); }
+  else { if (g.editor.getModel()) g.views.set(p, g.editor.saveViewState()); g.mdEdit.delete(p); }
+  showTab(g, p, true);
+}
+
 /* ---------------- Editor groups ---------------- */
 const activeGroup = () => S.groups[S.activeGroup] || S.groups[0];
 const groupIndex = (g) => S.groups.indexOf(g);
 
 function makeGroup() {
-  const g = { tabs: [], active: null, views: new Map() };
+  const g = { tabs: [], active: null, views: new Map(), mdEdit: new Set(), mdScroll: new Map() };
   g.tabsEl = h('div', { class: 'tabs', role: 'tablist' });
   g.crumbs = h('div', { class: 'crumbs' }, '');
   g.host = h('div', { class: 'editor-host' });
@@ -287,11 +432,17 @@ function makeGroup() {
       h('kbd', null, 'Ctrl N'), h('span', { style: 'text-align:left' }, 'New file')),
     h('div', { style: 'font-size:12px' }, 'or drag a file from the explorer or a tab from another group here'));
   const splitBtn = h('button', { type: 'button', class: 'icon', 'aria-label': 'Open in next group', title: 'Split editor right (Ctrl+\\)', html: ICON.split, onclick: (e) => { e.stopPropagation(); splitRight(g); } });
+  g.mdBtn = h('button', { type: 'button', class: 'md-toggle hidden', onclick: (e) => { e.stopPropagation(); toggleMarkdown(g); } });
   const closeBtn = h('button', { type: 'button', class: 'icon', 'aria-label': 'Close all editors in group', title: 'Close all in group', html: ICON.close, onclick: (e) => { e.stopPropagation(); closeAll(g); } });
   g.el = h('section', { class: 'group' },
-    h('div', { class: 'group-head' }, g.tabsEl, h('div', { class: 'group-actions' }, splitBtn, closeBtn)),
+    h('div', { class: 'group-head' }, g.tabsEl, h('div', { class: 'group-actions' }, g.mdBtn, splitBtn, closeBtn)),
     g.crumbs, g.host);
-  g.host.append(g.empty);
+  g.reader = h('div', { class: 'md-reader', tabindex: '0', role: 'document', 'aria-label': 'Document reading view' });
+  g.reader.article = h('article', { class: 'md-body' });
+  g.reader.append(g.reader.article);
+  g.reader.addEventListener('click', (e) => readerClick(g, e));
+  g.reader.addEventListener('auxclick', (e) => { if (e.target.closest('a')) e.preventDefault(); });
+  g.host.append(g.empty, g.reader);
   g.editor = monaco.editor.create(g.host, Object.assign({}, EDITOR_OPTS, { theme: S.monacoTheme }));
   g.editor.onDidFocusEditorWidget(() => setActiveGroup(groupIndex(g), false));
   g.editor.onDidChangeCursorPosition(() => { if (g === activeGroup()) updateStatus(); });
@@ -317,7 +468,7 @@ function setActiveGroup(i, focus = true) {
   const changed = S.activeGroup !== i;
   S.activeGroup = i;
   S.groups.forEach((g, j) => g.el.classList.toggle('active', j === i && S.groups.length > 1));
-  if (focus) S.groups[i].editor.focus();
+  if (focus) { const x = S.groups[i]; if (x.el.classList.contains('md-on')) x.reader.focus({ preventScroll: true }); else x.editor.focus(); }
   if (changed) { S.groups.forEach(renderTabs); renderOpenEditors(); renderTreeHighlight(); }
   updateStatus();
 }
@@ -361,24 +512,37 @@ function addTab(g, path) {
 function showTab(g, path, focus = false) {
   const doc = S.docs.get(path);
   if (!doc) return;
-  if (g.active && g.active !== path && !isBoard(g.active)) g.views.set(g.active, g.editor.saveViewState());
+  if (g.active && g.active !== path && !isBoard(g.active)) {
+    if (g.el.classList.contains('md-on')) g.mdScroll.set(g.active, g.reader.scrollTop);
+    else if (g.editor.getModel()) g.views.set(g.active, g.editor.saveViewState());
+  }
   g.active = path;
   g.empty.classList.add('hidden');
   if (doc.board) {
     // The board lives in one group at a time: take it out of any other group first
     for (const x of S.groups) if (x !== g && x.tabs.includes(path)) closeTab(x, path, true);
     g.editor.setModel(null);
+    g.el.classList.remove('md-on');
     g.el.classList.add('board-on');
     g.crumbs.textContent = 'Sprint board  ›  .forge/board.json';
     ForgeBoard.mount(g);
   } else {
     if (ForgeBoard.mountedIn === g) ForgeBoard.unmount(g);
     g.el.classList.remove('board-on');
-    g.editor.setModel(doc.model);
-    const vs = g.views.get(path);
-    if (vs) g.editor.restoreViewState(vs);
-    g.crumbs.textContent = doc.untitled ? displayName(path) : rel(path).split(F.path.sep).join('  ›  ');
+    const reading = mdReading(g, path);
+    g.el.classList.toggle('md-on', reading);
+    if (reading) {
+      g.editor.setModel(null);
+      renderMarkdown(g, doc);
+      g.reader.scrollTop = g.mdScroll.get(path) || 0;
+    } else {
+      g.editor.setModel(doc.model);
+      const vs = g.views.get(path);
+      if (vs) g.editor.restoreViewState(vs);
+    }
+    g.crumbs.textContent = (doc.untitled ? displayName(path) : rel(path).split(F.path.sep).join('  ›  ')) + (reading ? '   ·   Reading view' : '');
   }
+  updateMdButton(g);
   renderTabs(g);
   if (focus) { setActiveGroup(groupIndex(g)); }
   renderOpenEditors();
@@ -411,8 +575,9 @@ function closeTab(g, path, force = false) {
     g.active = null;
     if (isBoard(path)) { ForgeBoard.unmount(g); g.el.classList.remove('board-on'); }
     if (next) showTab(g, next);
-    else { g.editor.setModel(null); g.empty.classList.remove('hidden'); g.crumbs.textContent = ''; }
+    else { g.editor.setModel(null); g.el.classList.remove('md-on'); updateMdButton(g); g.empty.classList.remove('hidden'); g.crumbs.textContent = ''; }
   }
+  g.mdEdit.delete(path); g.mdScroll.delete(path);
   if (doc && !S.groups.some(x => x.tabs.includes(path))) { if (doc.model) doc.model.dispose(); S.docs.delete(path); }
   renderTabs(g); renderOpenEditors(); updateStatus(); persist();
   return true;
@@ -495,7 +660,7 @@ async function save(as = false) {
     } else { nd.model.setValue(text); nd.saved = nd.model.getAlternativeVersionId(); }
     for (const x of S.groups) {
       const i = x.tabs.indexOf(old);
-      if (i >= 0) { x.tabs[i] = target; if (x.active === old) { x.active = null; showTab(x, target); } }
+      if (i >= 0) { x.tabs[i] = target; x.mdEdit.add(target); if (x.active === old) { x.active = null; showTab(x, target); } }
     }
     if (doc.untitled) { doc.model.dispose(); S.docs.delete(old); }
     S.dirCache.clear(); renderTree(); S.filesAt = 0;
@@ -602,6 +767,92 @@ function termLabel(t) {
 }
 
 /* opts: { id, cwd, name, color, buffer, claude, command, after, focus } */
+/* ---------------- Clickable links in terminals ----------------
+   Web addresses open in the browser; file paths (src/app.js:12:5, ./README.md, ~/notes.txt)
+   open in an editor, at the line if one is given. */
+function openTermLink(t, uri) {
+  if (/^(https?:|mailto:)/i.test(uri)) { window.open(uri); return; }
+  if (/^file:/i.test(uri)) {
+    let p;
+    try { const u = new URL(uri); p = decodeURIComponent(u.pathname); if (F.platform === 'win32') p = p.replace(/^\/([A-Za-z]:)/, '$1').replace(/\//g, '\\'); } catch { return; }
+    const m = /:(\d+)(?::(\d+))?$/.exec(p);
+    F.whichExist([p]).then(r => r[0] && !r[0].dir ? openFileAt(p) : m && openFileAt(p.slice(0, m.index), +m[1], +(m[2] || 1)));
+    return;
+  }
+  toast(`Can't open this kind of link: ${uri}`);
+}
+async function openFileAt(path, line, col = 1) {
+  if (S.termFocus) setTermFocus(false);
+  const g = activeGroup();
+  if (line && isMarkdown(path)) g.mdEdit.add(path);   // a line number means they want the text
+  await openFile(path, S.activeGroup, true);
+  if (line && g.active === path && g.editor.getModel()) {
+    const pos = { lineNumber: line, column: col || 1 };
+    g.editor.setPosition(pos);
+    g.editor.revealPositionInCenter(pos);
+    g.editor.focus();
+  }
+}
+const TERM_PATH_RE = /(?:[A-Za-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|[\\/])?[\w@%+~-][\w@%+.~-]*(?:[\\/][\w@%+.~-]+)*(?::(\d+)(?::(\d+))?|\((\d+)(?:,\s?(\d+))?\))?/g;
+function fileLinkProvider(t) {
+  const cache = new Map();
+  return {
+    provideLinks(y, callback) {
+      const buf = t.xterm.buffer.active;
+      const cols = t.xterm.cols;
+      // Join a wrapped line back together so long paths that wrap still work
+      let first = y - 1;
+      while (first > 0 && buf.getLine(first) && buf.getLine(first).isWrapped) first--;
+      let last = first;
+      while (buf.getLine(last + 1) && buf.getLine(last + 1).isWrapped) last++;
+      let text = '';
+      for (let i = first; i <= last; i++) text += buf.getLine(i).translateToString(i === last);
+      if (!text.trim()) return callback(undefined);
+      const urls = [...text.matchAll(/[a-z][\w+.-]*:\/\/\S+/gi)].map(m => [m.index, m.index + m[0].length]);
+      const cands = [];
+      for (const m of text.matchAll(TERM_PATH_RE)) {
+        let p = m[0].replace(/(?::\d+(?::\d+)?|\(\d+(?:,\s?\d+)?\))$/, '');
+        const hasPos = p.length !== m[0].length;
+        let end = m.index + m[0].length;
+        if (!hasPos) {   // "see notes.txt." — the full stop isn't part of the name
+          const tr = /[.~]+$/.exec(p);
+          if (tr && tr.index > 0) { p = p.slice(0, tr.index); end = m.index + p.length; }
+        }
+        if (p.length < 2 || /^[.~]+$/.test(p)) continue;
+        if (!/[\\/]/.test(p) && !/\.\w+$/.test(p)) continue;        // plain words aren't paths
+        if (/^\d+(\.\d+)+$/.test(p)) continue;                        // version numbers
+        const start = m.index;
+        if (urls.some(([a, b]) => start < b && end > a)) continue;    // part of a web address
+        const line = hasPos ? +(m[1] || m[3]) : 0, col = hasPos ? +(m[2] || m[4] || 1) : 1;
+        let abs = p.startsWith('~') ? S.home + p.slice(1) : p;
+        abs = F.path.isAbsolute(abs) ? abs : F.path.resolve(t.cwd || S.folder || S.home, abs);
+        cands.push({ abs, start, end, line, col });
+        if (cands.length >= 40) break;
+      }
+      if (!cands.length) return callback(undefined);
+      const key = text + '\0' + t.cwd;
+      const found = cache.get(key);
+      const done = (exist) => {
+        const ok = new Map(exist.filter(e => !e.dir).map(e => [e.path, e]));
+        const links = cands.filter(c => ok.has(c.abs)).map(c => ({
+          text: text.slice(c.start, c.end),
+          range: { start: { x: (c.start % cols) + 1, y: first + Math.floor(c.start / cols) + 1 }, end: { x: ((c.end - 1) % cols) + 1, y: first + Math.floor((c.end - 1) / cols) + 1 } },
+          decorations: { underline: true, pointerCursor: true },
+          activate: () => openFileAt(c.abs, c.line, c.col),
+          hover: () => { t.body.title = `Open ${tilde(c.abs)}${c.line ? ` at line ${c.line}` : ''}`; },
+          leave: () => { t.body.title = ''; }
+        }));
+        callback(links.length ? links : undefined);
+      };
+      if (found) return done(found);
+      F.whichExist([...new Set(cands.map(c => c.abs))]).then(r => {
+        if (cache.size > 300) cache.clear();
+        cache.set(key, r); done(r);
+      }).catch(() => callback(undefined));
+    }
+  };
+}
+
 async function newTerminal(opts = {}) {
   if (S.terms.length >= 16) { toast('16 terminals is the limit.'); return; }
   const idx = S.termSeq++;
@@ -637,7 +888,10 @@ async function newTerminal(opts = {}) {
   t.fit = new FitAddon.FitAddon();
   t.xterm.loadAddon(t.fit);
   try { t.ser = new SerializeAddon.SerializeAddon(); t.xterm.loadAddon(t.ser); } catch (e) { console.warn('serialize addon', e); }
-  try { t.xterm.loadAddon(new WebLinksAddon.WebLinksAddon((_e, uri) => window.open(uri))); } catch {}
+  try { t.xterm.loadAddon(new WebLinksAddon.WebLinksAddon((_e, uri) => openTermLink(t, uri))); } catch {}
+  // Links that programs print as OSC 8 hyperlinks (Claude Code, ls --hyperlink, gcc...)
+  t.xterm.options.linkHandler = { allowNonHttpProtocols: true, activate: (_e, uri) => openTermLink(t, uri) };
+  t.xterm.registerLinkProvider(fileLinkProvider(t));
   t.xterm.open(t.body);
   ForgeBoard.attachTerminal(t);
   try { t.fit.fit(); } catch {}
@@ -1000,7 +1254,12 @@ function updateStatus() {
     $('#st-pos').textContent = p ? `Ln ${p.lineNumber}, Col ${p.column}` : '';
     $('#st-indent').textContent = o.insertSpaces ? `Spaces: ${o.tabSize}` : `Tab size: ${o.tabSize}`;
     $('#st-lang').textContent = langName(m);
-  } else { $('#st-pos').textContent = ''; $('#st-indent').textContent = ''; $('#st-lang').textContent = ''; }
+  } else {
+    const reading = g && g.el.classList.contains('md-on');
+    $('#st-pos').textContent = reading ? 'Reading view' : '';
+    $('#st-indent').textContent = '';
+    $('#st-lang').textContent = reading ? 'Markdown' : '';
+  }
   updateTitle();
 }
 function updateTitle() {
@@ -1045,6 +1304,7 @@ const COMMANDS = [
   { id: 'layout4', label: 'Layout: 2×2 Editor Grid', key: 'Alt+4', menu: 'view', run: () => setLayout(4) },
   { id: 'termFocus', label: 'Toggle Terminal Focus', key: 'Alt+T', menu: 'view', run: () => setTermFocus(!S.termFocus) },
   { sep: 'view' },
+  { id: 'mdToggle', label: 'Markdown: Toggle Reading View / Edit', key: 'Ctrl+Shift+V', menu: 'view', run: () => toggleMarkdown() },
   { id: 'splitRight', label: 'Open Editor in Next Group', key: 'Ctrl+\\', menu: 'view', run: () => splitRight() },
   { id: 'focusG1', label: 'Focus Editor Group 1', key: 'Ctrl+1', run: () => setActiveGroup(0) },
   { id: 'focusG2', label: 'Focus Editor Group 2', key: 'Ctrl+2', run: () => setActiveGroup(1) },
@@ -1318,6 +1578,7 @@ window.addEventListener('keydown', (e) => {
   else if (ctrl && !sh && e.code === 'KeyQ') id = 'quit';
   else if (!term) {
     if (ctrl && !sh && e.code === 'KeyN') id = 'newFile';
+    else if (ctrl && sh && !alt && e.code === 'KeyV' && isMarkdown(activeGroup() && activeGroup().active)) id = 'mdToggle';
     else if (ctrl && !sh && e.code === 'KeyO') id = 'openFolder';
     else if (ctrl && !sh && e.code === 'KeyW') id = 'closeEditor';
     else if (ctrl && !sh && e.code === 'KeyB') id = 'sidebar';
@@ -1418,8 +1679,8 @@ async function openDefaultFiles() {
 async function applyEditors(sess) {
   for (const g of S.groups) {
     if (ForgeBoard.mountedIn === g) ForgeBoard.unmount(g);
-    g.el.classList.remove('board-on');
-    g.tabs = []; g.active = null; g.views = new Map();
+    g.el.classList.remove('board-on', 'md-on');
+    g.tabs = []; g.active = null; g.views = new Map(); g.mdEdit = new Set(); g.mdScroll = new Map();
     g.editor.setModel(null); g.empty.classList.remove('hidden'); g.crumbs.textContent = '';
   }
   const n = sess && sess.groups && sess.groups.length ? sess.groups.length : 2;

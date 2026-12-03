@@ -123,6 +123,23 @@ ipcMain.handle('fs:readFile', async (_e, p) => {
   if (buf.subarray(0, 8000).includes(0)) return { binary: true, text: '' };
   return { binary: false, text: buf.toString('utf8') };
 });
+// Images shown in the Markdown reading view, returned as data: URLs (SVG in <img> can't run scripts)
+const IMG_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif' };
+ipcMain.handle('fs:readImage', async (_e, p) => {
+  const mime = IMG_MIME[path.extname(p).slice(1).toLowerCase()];
+  if (!mime) throw new Error('Not an image file');
+  const st = await fs.promises.stat(p);
+  if (st.size > 15 * 1024 * 1024) throw new Error('Image is larger than 15 MB');
+  return `data:${mime};base64,${(await fs.promises.readFile(p)).toString('base64')}`;
+});
+// Which of these paths exist (for clickable file paths in terminals)
+ipcMain.handle('fs:whichExist', async (_e, list) => {
+  const out = [];
+  await Promise.all((list || []).slice(0, 64).map(async (p) => {
+    try { const st = await fs.promises.stat(p); out.push({ path: p, dir: st.isDirectory() }); } catch {}
+  }));
+  return out;
+});
 ipcMain.handle('fs:writeFile', async (_e, p, text) => {
   await fs.promises.writeFile(p, text, 'utf8');
   return true;

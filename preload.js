@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('forge', {
   readDir: (dir) => ipcRenderer.invoke('fs:readDir', dir),
   readFile: (p) => ipcRenderer.invoke('fs:readFile', p),
   writeFile: (p, t) => ipcRenderer.invoke('fs:writeFile', p, t),
+  readImage: (p) => ipcRenderer.invoke('fs:readImage', p),
+  whichExist: (list) => ipcRenderer.invoke('fs:whichExist', list),
   listFiles: (root) => ipcRenderer.invoke('fs:listFiles', root),
   pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } },
   gitInfo: (cwd) => ipcRenderer.invoke('git:info', cwd),
@@ -59,6 +61,8 @@ contextBridge.exposeInMainWorld('forge', {
     relative: (a, b) => path.relative(a, b),
     join: (...a) => path.join(...a),
     extname: (p) => path.extname(p),
+    resolve: (...a) => path.resolve(...a),
+    isAbsolute: (p) => path.isAbsolute(p),
     sep: path.sep
   }
 });
